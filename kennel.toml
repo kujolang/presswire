@@ -1,0 +1,24 @@
+[package]
+name = "presswire"
+version = "0.2.0"
+description = "Kujo-native bounded publication gateway with approval checks, idempotency, and receipts"
+license = "MIT"
+authors = ["Kujolang <contact@kujolang.ai>"]
+repository = "https://github.com/kujolang/presswire"
+documentation = "https://github.com/kujolang/presswire#readme"
+readme = "README.md"
+
+[package.exports]
+cli = "presswire.kujo"
+
+[kujo]
+minimum_version = "1.0.1"
+entry = "presswire.kujo"
+sources = ["."]
+includes = ["README.md", "LICENSE", "CHANGELOG.md", "SECURITY.md", "VERSION", "kujo.toml", "bin", "docs", "examples", "fixtures", "schemas", "scripts", "tests"]
+excludes = [".git", ".presswire", ".kennel_tmp", "kennel_packages", "node_modules", "target", "dist", "build", "output", "__pycache__", ".runtime", ".loop-engineering"]
+
+[dependencies]
+
+[scripts]
+verify = "bash scripts/validate.sh"
