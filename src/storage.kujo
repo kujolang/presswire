@@ -1,4 +1,4 @@
-from src.common import get, parse_object, safe_id, utf8_size
+from src.common import get, parse_object, safe_id, utf8_size, path_occupied
 
 func ensure_tree(path) {
     if path == "" || path == "." { return "" }
@@ -18,7 +18,7 @@ func ensure_tree(path) {
 export func validate_state_path(path) {
     if type(path) != "string" || trim(path) == "" { return "state path is empty or invalid" }
     for part in split(replace_str(path, "\\", "/"), "/") { if part == ".." { return "state path traversal is not allowed" } }
-    if file_exists(path) && path_is_symlink(path) { return "state directory symlinks are not allowed" }
+    if path_occupied(path) && path_is_symlink(path) { return "state directory symlinks are not allowed" }
     if file_exists(path) && !path_is_dir(path) { return "state path is not a directory" }
     return ""
 }
@@ -53,53 +53,76 @@ export func initialize(state, metadata) {
     return {"ok": true, "value": {"state": state, "initialized": true}}
 }
 
-func lock_path(state, id) { return join_path(locks_dir(state), id + ".lock") }
-
-func acquire_lock_at(path, id) {
+func acquire_lock_at(state, name, id) {
+    path := join_path(locks_dir(state),name)
     if path_is_dir(path) { return {"ok": false, "code": "write_conflict", "error": "record write is locked: " + id} }
-    try { write_file_atomic(path, to_json({"owner": uuid_v4(), "created_at": now_utc()}) + "\n", false) } except error { return {"ok": false, "code": "write_conflict", "error": "could not acquire record lock: " + id} }
+    try { write_file_atomic_beneath(state,"locks/"+name,to_json({"owner":uuid_v4(),"created_at":now_utc()})+"\n",false) } except error { return {"ok": false, "code": "write_conflict", "error": "could not acquire record lock: " + id} }
     return {"ok": true, "path": path}
 }
 
 export func acquire_lock(state, id) {
     if !safe_id(id) { return {"ok":false,"code":"unsafe_id","error":"unsafe lock id"} }
-    return acquire_lock_at(lock_path(state,id),id)
+    return acquire_lock_at(state,id+".lock",id)
 }
 
 export func acquire_operation_lock(state) {
-    return acquire_lock_at(join_path(locks_dir(state),".publication-operations.lock"),"publication operation")
+    return acquire_lock_at(state,".publication-operations.lock","publication operation")
 }
 
 export func release_lock(path) { delete_file(path) }
 
-export func save_new(state, record) {
-    id := record["id"]
-    if !safe_id(id) { return {"ok": false, "code": "unsafe_id", "error": "unsafe record id"} }
-    lock := acquire_lock(state, id); if !lock["ok"] { return lock }
-    path := record_path(state, id)
-    if path_is_file(path) { release_lock(lock["path"]); return {"ok": false, "code": "duplicate_id", "error": "record already exists: " + id} }
-    if file_exists(path) && path_is_symlink(path) { release_lock(lock["path"]); return {"ok": false, "code": "symlink_escape", "error": "record symlinks are not allowed"} }
-    serialized := to_json_pretty(record) + "\n"
-    if utf8_size(serialized) > 1048576 { release_lock(lock["path"]); return {"ok": false, "code": "record_too_large", "error": "serialized record exceeds 1 MiB"} }
-    checksum := sha256(serialized)
-    event := {"schema_version": "1.0.0", "event": "record.created", "record_id": id, "actor": record["actor"], "at": record["created_at"], "record_sha256": checksum}
-    event_path := join_path(history_dir(state), substring(sha256(record["created_at"] + "\n" + id), 0, 32) + ".json")
-    if file_exists(event_path) { release_lock(lock["path"]); return {"ok": false, "code": "history_conflict", "error": "audit history event already exists"} }
-    try { write_file_atomic_beneath(state,"records/"+id+".json",serialized,false) } except error { release_lock(lock["path"]); return {"ok": false, "code": "write_failed", "error": "atomic record write failed"} }
-    try { write_file_atomic_beneath(state,"history/"+basename(event_path),to_json_pretty(event)+"\n",false) } except error {
-        try { delete_file(path) } except rollback_error {}
-        release_lock(lock["path"])
-        if path_is_file(path) { return {"ok": false, "code": "history_write_failed", "error": "audit history write failed and record rollback was incomplete"} }
-        return {"ok": false, "code": "history_write_failed", "error": "audit history write failed; record write was rolled back"}
+func persist_record(state, record, id) {
+    path := record_path(state,id)
+    if path_occupied(path) && path_is_symlink(path) {
+        return {"ok":false,"code":"symlink_escape","error":"record symlinks are not allowed"}
     }
-    release_lock(lock["path"])
-    return {"ok": true, "value": {"path": path, "checksum": checksum}}
+    if path_is_file(path) { return {"ok":false,"code":"duplicate_id","error":"record already exists: "+id} }
+    serialized := to_json_pretty(record)+"\n"
+    if utf8_size(serialized) > 1048576 {
+        return {"ok":false,"code":"record_too_large","error":"serialized record exceeds 1 MiB"}
+    }
+    checksum := sha256(serialized)
+    event := {
+        "schema_version":"1.0.0","event":"record.created","record_id":id,
+        "actor":record["actor"],"at":record["created_at"],"record_sha256":checksum,
+    }
+    event_name := substring(sha256(record["created_at"]+"\n"+id),0,32)+".json"
+    if path_occupied(join_path(history_dir(state),event_name)) {
+        return {"ok":false,"code":"history_conflict","error":"audit history event already exists"}
+    }
+    try { write_file_atomic_beneath(state,"records/"+id+".json",serialized,false) }
+    except error { return {"ok":false,"code":"write_failed","error":"atomic record write failed"} }
+    try { write_file_atomic_beneath(state,"history/"+event_name,to_json_pretty(event)+"\n",false) }
+    except error {
+        try { delete_file(path) } except rollback_error {}
+        if path_is_file(path) {
+            return {"ok":false,"code":"history_write_failed","error":"audit history write failed and record rollback was incomplete"}
+        }
+        return {"ok":false,"code":"history_write_failed","error":"audit history write failed; record write was rolled back"}
+    }
+    return {"ok":true,"value":{"path":path,"checksum":checksum}}
+}
+
+export func save_new(state, record) {
+    id := get(record,"id","")
+    if !safe_id(id) { return {"ok":false,"code":"unsafe_id","error":"unsafe record id"} }
+    lock := acquire_lock(state,id)
+    if !lock["ok"] { return lock }
+    result := null
+    try { result = persist_record(state,record,id) }
+    except error { result = {"ok":false,"code":"write_failed","error":"unexpected record persistence error"} }
+    try { release_lock(lock["path"]) }
+    except error {
+        detail := {"committed":result["ok"],"storage_error_code":get(result,"code",null)}
+        return {"ok":false,"code":"lock_cleanup_failed","error":"record lock requires operator cleanup","value":detail}
+    }
+    return result
 }
 
 export func load_record(state, id) {
     if !safe_id(id) { return {"ok": false, "code": "unsafe_id", "error": "unsafe record id"} }
     state_error := validate_state_path(state); if state_error != "" { return {"ok": false, "code": "unsafe_state", "error": state_error} }
-    dir := records_dir(state); if file_exists(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) { return {"ok": false, "code": "unsafe_state", "error": "records path must be a regular directory"} }
+    dir := records_dir(state); if path_occupied(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) { return {"ok": false, "code": "unsafe_state", "error": "records path must be a regular directory"} }
     path := record_path(state, id)
     if !path_is_file(path) || path_is_symlink(path) { return {"ok": false, "code": "not_found", "error": "record not found: " + id} }
     if file_size(path) > 1048576 { return {"ok": false, "code": "record_too_large", "error": "record exceeds 1 MiB"} }
@@ -119,7 +142,7 @@ export func list_records(state, kind, after, limit) {
     state_error := validate_state_path(state)
     if state_error != "" { return listing_warning(after,state_error) }
     dir := records_dir(state)
-    if file_exists(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) {
+    if path_occupied(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) {
         return listing_warning(after,"records path must be a regular directory")
     }
     if !path_is_dir(dir) { return {"records":[],"warnings":[],"truncated":false,"next_after":after} }
@@ -153,8 +176,11 @@ export func list_records(state, kind, after, limit) {
 
 export func check_new(state, record) {
     if !safe_id(get(record, "id", "")) { return {"ok": false, "code": "unsafe_id", "error": "unsafe record id"} }
+    if path_occupied(join_path(locks_dir(state),record["id"]+".lock")) {
+        return {"ok":false,"code":"write_conflict","error":"record write is locked: "+record["id"]}
+    }
     if utf8_size(to_json_pretty(record) + "\n") > 1048576 { return {"ok": false, "code": "record_too_large", "error": "serialized record exceeds 1 MiB"} }
     event_path := join_path(history_dir(state), substring(sha256(record["created_at"] + "\n" + record["id"]), 0, 32) + ".json")
-    if file_exists(event_path) { return {"ok": false, "code": "history_conflict", "error": "audit history event already exists"} }
+    if path_occupied(event_path) { return {"ok": false, "code": "history_conflict", "error": "audit history event already exists"} }
     return {"ok": true}
 }

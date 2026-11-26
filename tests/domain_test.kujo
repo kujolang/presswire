@@ -40,4 +40,28 @@ if large["ok"] {
 stale_staging := false
 for name in list_dir(root+"/locks") { if starts_with(name,".publication-") { stale_staging = true } }
 check(!stale_staging,"operation releases private staging")
+
+
+write_file(root+"/locks/publication-prelocked.lock","fixture owned lock")
+locked_target := root+"-prelocked-target"
+prelocked := dispatch("publish",opts(["--state",root,"--input",input,"--actor","publisher",
+    "--act","--yes","--path",source,"--output",locked_target,"--id","publication-prelocked"]))
+check(!prelocked["ok"] && prelocked["code"]=="write_conflict" && !file_exists(locked_target),
+      "known record lock rejects publication before delivery")
+failed_state := root+"-persistence"
+init := dispatch("init",opts(["--state",failed_state]))
+check(init["ok"],"persistence fixture initializes")
+readonly := spawn_process(["chmod","0555",failed_state+"/records"],{"timeout_ms":5000,"max_output_bytes":4096})
+identity := spawn_process(["id","-u"],{"timeout_ms":5000,"max_output_bytes":4096})
+if readonly.exitcode==0 && trim(identity.stdout)!="0" {
+    target := root+"-unrecorded"
+    failed_delivery := dispatch("publish",opts(["--state",failed_state,"--input",input,"--actor","publisher",
+        "--act","--yes","--path",source,"--output",target,"--id","publication-unrecorded"]))
+    check(!failed_delivery["ok"] && failed_delivery["code"]=="publication_unrecorded","delivery receipt survives persistence failure")
+    if failed_delivery["code"]=="publication_unrecorded" {
+        check(failed_delivery["value"]["record"]["artifact"]["sha256"]==sha256_file(target),"recovery receipt identifies delivered bytes")
+    }
+    check(!path_is_file(failed_state+"/locks/.publication-operations.lock"),"failed persistence releases the operation lock")
+}
+_ := spawn_process(["chmod","0755",failed_state+"/records"],{"timeout_ms":5000,"max_output_bytes":4096})
 print(to_string(pass)+" passed; "+to_string(fail)+" failed");if fail>0{exit(1)}

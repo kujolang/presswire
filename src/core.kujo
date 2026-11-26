@@ -1,5 +1,5 @@
 from src.args import parse_args
-from src.common import get, has, valid_timestamp, find_sensitive_key, canonical_json, parse_object, safe_id, envelope, bounded_int, parent_dir, read_local_text
+from src.common import get, has, valid_timestamp, find_sensitive_key, canonical_json, parse_object, safe_id, envelope, bounded_int, parent_dir, read_local_text, path_occupied
 from src.storage import initialize, save_new, load_record, list_records, validate_state_path, acquire_operation_lock, release_lock, check_new
 
 SLUG := "presswire"
@@ -161,7 +161,7 @@ func publish_checked_snapshot(stage, state, output, force, digest) {
     if parent_error != "" { return {"ok":false,"code":"unsafe_output","error":parent_error} }
     parent := path_absolute(parent_dir(output))
     target := join_path(parent,basename(output))
-    if file_exists(target) && (path_is_symlink(target) || !path_is_file(target)) {
+    if path_occupied(target) && (path_is_symlink(target) || !path_is_file(target)) {
         return {"ok":false,"code":"unsafe_output","error":"publication target must be a regular file"}
     }
     if force != true {
@@ -221,7 +221,7 @@ func publish_local(state, record, payload, source, output, force, dry_run) {
     if path_absolute(source) == canonical_target(output) {
         return {"ok":false,"code":"unsafe_output","error":"publication source and destination must differ"}
     }
-    if file_exists(output) && (path_is_symlink(output) || !path_is_file(output)) {
+    if path_occupied(output) && (path_is_symlink(output) || !path_is_file(output)) {
         return {"ok":false,"code":"unsafe_output","error":"publication target must be a regular file"}
     }
     if file_exists(output) && force != true {
@@ -253,8 +253,19 @@ func create_record_locked(command, parsed, config) {
     if command=="publish"{published:=publish_local(state,record,payload,source_flag,output_flag,force_flag,dry_run_flag);if !published["ok"]{return published};record=published["record"]}
     else { path:=flag(parsed,"path","");if path!=""{if !path_is_file(path)||path_is_symlink(path)||file_size(path)>67108864{return {"ok":false,"code":"unsafe_artifact","error":"artifact must be a bounded regular file"}};record["artifact"]={"path":path,"sha256":sha256_file(path),"bytes":file_size(path)} } }
     if dry_run_flag==true{return {"ok":true,"value":{"dry_run":true,"record":record}}}
-    stored:=save_new(state,record);if !stored["ok"]{
-        if command=="publish" { return {"ok":false,"code":"publication_unrecorded","error":"artifact was published but receipt persistence failed; inspect destination before retrying","value":{"record":record,"storage_error_code":get(stored,"code","write_failed")}} }
+    stored := null
+    try { stored = save_new(state,record) }
+    except error { stored = {"ok":false,"code":"write_failed","error":"record persistence failed"} }
+    if !stored["ok"] {
+        detail := get(stored,"value",{})
+        if get(detail,"committed",false) {
+            return {"ok":false,"code":"lock_cleanup_failed","error":"record and history are committed; inspect the stale record lock","value":{"record":record,"committed":true}}
+        }
+        if command == "publish" {
+            return {"ok":false,"code":"publication_unrecorded",
+                    "error":"artifact was published but receipt persistence failed; inspect destination before retrying",
+                    "value":{"record":record,"storage_error_code":get(stored,"code","write_failed")}}
+        }
         return stored
     }
     return {"ok":true,"value":record}
@@ -307,7 +318,7 @@ export func dispatch(command,parsed) {
                 if listing["truncated"]||len(listing["warnings"])>0 { return {"ok":false,"code":"incomplete_export","error":"file export requires a complete readable selection; use --type/--after/--limit or stdout pagination"} }
                 policy := output_policy(state, output_path)
                 if policy != "" { return {"ok":false,"code":"unsafe_output","error":policy} }
-                if file_exists(output_path)&&(path_is_symlink(output_path)||!path_is_file(output_path)){return {"ok":false,"code":"unsafe_output","error":"export target must be a regular file"}}
+                if path_occupied(output_path)&&(path_is_symlink(output_path)||!path_is_file(output_path)){return {"ok":false,"code":"unsafe_output","error":"export target must be a regular file"}}
                 if flag(parsed,"dry-run",false)!=true {
                     output_error:=ensure_output_parent(output_path);if output_error!=""{return {"ok":false,"code":"unsafe_output","error":output_error}}
                     serialized := to_json_pretty(exported)+"\n"

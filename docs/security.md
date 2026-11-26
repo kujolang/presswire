@@ -1,6 +1,6 @@
 # Security and authority
 
-PressWire is a local operator tool, not a multi-tenant service. The operator owns configuration, approval provenance, state and destination ancestors. It exposes no production network or shell-execution interface. State IDs reject traversal; managed directories and file leaves reject symlinks. Ancestor directories, including platform aliases such as `/tmp`, remain trusted; there is no hostile-filesystem sandbox or TOCTOU-proof descriptor-relative traversal guarantee.
+PressWire is a local operator tool, not a multi-tenant service. The operator owns configuration, approval provenance, state and destination ancestors. It exposes no production network or shell-execution interface. State IDs reject traversal; managed directories and file leaves reject symlinks. Operator-selected ancestors, including platform aliases such as `/tmp`, stay in the trust boundary. The runtime confines regular leaf reads, managed writes and directory scans. Publication and exports reserve the managed state names and their canonical aliases.
 
 Inputs are limited to 1 MiB, config to 64 KiB, artifacts to 64 MiB, and serialized records to 1 MiB. Sensitive JSON keys are rejected recursively; this is not a secret scanner for arbitrary string values or artifact content. Calendar dates, actor strings, configuration types and exported helper types are validated. See query aggregate limits in [contracts](contracts.md).
 

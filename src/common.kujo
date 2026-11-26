@@ -92,3 +92,8 @@ export func read_local_text(path, maximum) {
     # Operator-selected ancestors may contain system aliases; the leaf itself is confined.
     return read_file_beneath(path_absolute(parent_dir(path)), basename(path), maximum)
 }
+
+export func path_occupied(path) {
+    if file_exists(path) { return true }
+    try { return path_is_symlink(path) } except error { return false }
+}
