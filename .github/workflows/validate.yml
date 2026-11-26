@@ -4,24 +4,21 @@ on:
   pull_request:
 permissions:
   contents: read
-env:
-  KUJO_COMMIT: 5059695d14d6726bc17fef55e0b95511624967cf
 jobs:
   kujo-native:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kujo: [v1.5.0, v1.6.0]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Install checksum-verified Kujo runtime
+        id: runtime
+        uses: kujolang/kujo/.github/actions/setup-kujo@9fbad956eecd37448d6dc2f3568105cd1da7b0b0
         with:
-          repository: kujolang/kujo
-          ref: ${{ env.KUJO_COMMIT }}
-          path: .runtime/kujo
-      - uses: dtolnay/rust-toolchain@6d653acede28d24f02e3cd41383119e8b1b35921
-        with:
-          toolchain: stable
-      - name: Build pinned Kujo runtime
-        run: cargo build --release --locked --no-default-features --manifest-path .runtime/kujo/Cargo.toml
+          version: ${{ matrix.kujo }}
       - name: Validate
         env:
-          KUJO_BIN: ${{ github.workspace }}/.runtime/kujo/target/release/kujo
+          KUJO_BIN: ${{ steps.runtime.outputs.kujo-path }}
         run: bash scripts/validate.sh

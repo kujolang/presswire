@@ -19,4 +19,12 @@ check(exported.exitcode==0&&file_exists(root+"/export.json"),"CLI export output"
 // The launcher must find an installed runtime without a developer-specific path.
 launcher:=spawn_process(["sh","-c","unset KUJO_BIN; PATH=\"$(dirname \"$1\"):$PATH\"; export PATH; exec ./bin/presswire --version --json","presswire-test",env("KUJO_BIN")],{"timeout_ms":10000,"max_output_bytes":65536})
 check(launcher.exitcode==0&&parse_json(launcher.stdout)["ok"],"launcher PATH discovery")
+
+caller := test_root("installed_caller")
+create_dir(caller+"/src")
+write_file(caller+"/src/core.kujo","export func main(argv) { print(\"caller module selected\"); return 0 }")
+installed := spawn_process([path_absolute("./bin/presswire"),"--version","--json"],{
+    "cwd":caller,"timeout_ms":10000,"max_output_bytes":65536,"env":{"KUJO_MODULE_PATH":caller},
+})
+check(installed.exitcode==0&&parse_json(installed.stdout)["data"]["version"]=="0.2.0","installed launcher loads its own modules")
 print(to_string(passed)+" passed; "+to_string(failed)+" failed");if failed>0{exit(1)}
