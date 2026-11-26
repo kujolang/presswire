@@ -31,14 +31,25 @@ export func record_path(state, id) { return join_path(records_dir(state), id + "
 export func initialize(state, metadata) {
     error := validate_state_path(state); if error != "" { return {"ok": false, "code": "unsafe_state", "error": error} }
     for dir in [records_dir(state), history_dir(state), locks_dir(state)] { error = ensure_tree(dir); if error != "" { return {"ok": false, "code": "unsafe_state", "error": error} }; if path_is_symlink(dir) || !path_is_dir(dir) { return {"ok": false, "code": "unsafe_state", "error": "managed state paths must be regular directories"} } }
-    path := join_path(state, "metadata.json")
-    if file_exists(path) {
-        if path_is_symlink(path) || !path_is_file(path) { return {"ok": false, "code": "unsafe_state", "error": "metadata must be a regular non-symlink file"} }
-        if file_size(path) > 65536 { return {"ok": false, "code": "metadata_too_large", "error": "metadata exceeds 64 KiB"} }
-        parsed := parse_object(read_file(path), "state metadata"); if !parsed["ok"] { return parsed }
-        existing := parsed["value"]
-        if get(existing, "tool", "") != get(metadata, "tool", "") || get(existing, "contract_version", "") != get(metadata, "contract_version", "") { return {"ok": false, "code": "incompatible_state", "error": "state metadata belongs to an incompatible tool or contract"} }
-    } else { write_file_atomic(path, to_json_pretty(metadata) + "\n", true) }
+    path := join_path(state,"metadata.json")
+    if !file_exists(path) {
+        try { write_file_atomic_beneath(state,"metadata.json",to_json_pretty(metadata)+"\n",false) }
+        except error {
+            if !file_exists(path) {
+                return {"ok":false,"code":"unsafe_state","error":"state metadata could not be created"}
+            }
+        }
+    }
+    if !path_is_file(path) || path_is_symlink(path) {
+        return {"ok":false,"code":"unsafe_state","error":"metadata must be a regular non-symlink file"}
+    }
+    if file_size(path) > 65536 { return {"ok":false,"code":"metadata_too_large","error":"metadata exceeds 64 KiB"} }
+    parsed := parse_object(read_file_beneath(state,"metadata.json",65536),"state metadata")
+    if !parsed["ok"] { return parsed }
+    existing := parsed["value"]
+    if get(existing,"tool","") != get(metadata,"tool","") || get(existing,"contract_version","") != get(metadata,"contract_version","") {
+        return {"ok":false,"code":"incompatible_state","error":"state metadata belongs to an incompatible tool or contract"}
+    }
     return {"ok": true, "value": {"state": state, "initialized": true}}
 }
 
@@ -74,8 +85,8 @@ export func save_new(state, record) {
     event := {"schema_version": "1.0.0", "event": "record.created", "record_id": id, "actor": record["actor"], "at": record["created_at"], "record_sha256": checksum}
     event_path := join_path(history_dir(state), substring(sha256(record["created_at"] + "\n" + id), 0, 32) + ".json")
     if file_exists(event_path) { release_lock(lock["path"]); return {"ok": false, "code": "history_conflict", "error": "audit history event already exists"} }
-    try { write_file_atomic(path, serialized, false) } except error { release_lock(lock["path"]); return {"ok": false, "code": "write_failed", "error": "atomic record write failed"} }
-    try { write_file_atomic(event_path, to_json_pretty(event) + "\n", false) } except error {
+    try { write_file_atomic_beneath(state,"records/"+id+".json",serialized,false) } except error { release_lock(lock["path"]); return {"ok": false, "code": "write_failed", "error": "atomic record write failed"} }
+    try { write_file_atomic_beneath(state,"history/"+basename(event_path),to_json_pretty(event)+"\n",false) } except error {
         try { delete_file(path) } except rollback_error {}
         release_lock(lock["path"])
         if path_is_file(path) { return {"ok": false, "code": "history_write_failed", "error": "audit history write failed and record rollback was incomplete"} }
@@ -92,30 +103,52 @@ export func load_record(state, id) {
     path := record_path(state, id)
     if !path_is_file(path) || path_is_symlink(path) { return {"ok": false, "code": "not_found", "error": "record not found: " + id} }
     if file_size(path) > 1048576 { return {"ok": false, "code": "record_too_large", "error": "record exceeds 1 MiB"} }
-    contents := read_file(path); parsed := parse_object(contents, "record " + id); if !parsed["ok"] { return parsed }
+    contents := ""
+    try { contents = read_file_beneath(state,"records/"+id+".json",1048576) }
+    except error { return {"ok":false,"code":"record_unreadable","error":"record could not be read safely: "+id} }
+    parsed := parse_object(contents, "record " + id); if !parsed["ok"] { return parsed }
     if get(parsed["value"], "id", "") != id { return {"ok": false, "code": "id_mismatch", "error": "record id does not match filename"} }
     return {"ok": true, "value": parsed["value"], "checksum": sha256(contents)}
 }
 
+func listing_warning(after, message) {
+    return {"records":[],"warnings":[{"id":"","code":"unsafe_state","error":message}],"truncated":false,"next_after":after}
+}
+
 export func list_records(state, kind, after, limit) {
-    mut records := []; mut warnings := []; mut truncated := false; mut scanned := 0; mut total_bytes := 0; mut next_after := after
-    state_error := validate_state_path(state); if state_error != "" { return {"records": records, "warnings": [{"id": "", "code": "unsafe_state", "error": state_error}], "truncated": false, "next_after": after} }
-    dir := records_dir(state); if file_exists(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) { return {"records": records, "warnings": [{"id": "", "code": "unsafe_state", "error": "records path must be a regular directory"}], "truncated": false, "next_after": after} }; if !path_is_dir(dir) { return {"records": records, "warnings": warnings, "truncated": false, "next_after": after} }
-    mut ids := []
-    for name in list_dir(dir) { if ends_with(name,".json") { ids=push(ids,substring(name,0,len(name)-5)) } }
-    for id in sort(ids) {
-        if after == "" || id > after {
-            if scanned >= 1000 || len(records) >= limit || total_bytes >= 8388608 { truncated = true; break }
-            scanned = scanned + 1
-            loaded := load_record(state, id)
-            if loaded["ok"] {
-                record := loaded["value"]
-                if kind == "" || get(record, "record_type", "") == kind { record_bytes := utf8_size(to_json(record)); if total_bytes + record_bytes > 8388608 { truncated = true; break }; records = push(records, record); total_bytes = total_bytes + record_bytes }
-            } else { warnings = push(warnings, {"id": id, "code": loaded["code"], "error": loaded["error"]}) }
-            next_after = id
-        }
+    state_error := validate_state_path(state)
+    if state_error != "" { return listing_warning(after,state_error) }
+    dir := records_dir(state)
+    if file_exists(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) {
+        return listing_warning(after,"records path must be a regular directory")
     }
-    return {"records": records, "warnings": warnings, "truncated": truncated, "next_after": next_after}
+    if !path_is_dir(dir) { return {"records":[],"warnings":[],"truncated":false,"next_after":after} }
+    page := null
+    try { page = list_dir_beneath(state,"records",after,".json",1000,100000) }
+    except error { return listing_warning(after,"record directory could not be scanned within its safety limits") }
+    records := range(0,limit)
+    warnings := []
+    count := 0
+    truncated := page["truncated"]
+    total_bytes := 0
+    next_after := after
+    for name in page["names"] {
+        if count >= limit || total_bytes >= 8388608 { truncated = true; break }
+        id := substring(name,0,len(name)-5)
+        loaded := load_record(state,id)
+        if loaded["ok"] {
+            record := loaded["value"]
+            if kind == "" || get(record,"record_type","") == kind {
+                record_bytes := utf8_size(to_json(record))
+                if total_bytes+record_bytes > 8388608 { truncated = true; break }
+                records[count] = record
+                count = count+1
+                total_bytes = total_bytes+record_bytes
+            }
+        } else { warnings = push(warnings,{"id":id,"code":loaded["code"],"error":loaded["error"]}) }
+        next_after = id
+    }
+    return {"records":slice(records,0,count),"warnings":warnings,"truncated":truncated,"next_after":next_after}
 }
 
 export func check_new(state, record) {

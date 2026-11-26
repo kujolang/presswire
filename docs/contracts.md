@@ -6,7 +6,13 @@ Contract 1.0.0. PressWire owns local publication requests, preflights, receipts,
 
 `publish --act --yes --path SOURCE --output TARGET` is the connected local-filesystem effect. VersionSeal approval records from tool versions `0.1.0`, `0.2.0`, and `0.3.0` are accepted only with schema and contract `1.0.0`. `version.supported_approval_record_versions` advertises this producer allowlist separately from `supported_record_versions`, which describes PressWire records accepted by `validate`. Approval evidence must bind identity, actor, action, destination label and artifact checksum. New approval records may add `payload.output_path`; when present it must exactly equal `--output` (no path alias normalization). Old opaque destination labels remain accepted and are **not concrete filesystem path authorization**. Migrate approval producers to `output_path` before relying on path-specific approval. `--force` does not bypass approval or size checks.
 
-Publication reads one binary snapshot, checks its size and SHA-256, and writes those same bytes atomically. A destination created concurrently is never replaced unless `--force` was requested. Accepted artifacts remain limited to 64 MiB; snapshot buffering increases memory compared with the earlier streaming copy. Parent directories are operator-trusted. Input files must remain stable during reads; this is not a sandbox for adversarial directory owners.
+Publication streams a bounded regular file into private staging and checks the
+SHA-256 receipt before creating destination parents or publishing. Delivery
+streams the checked snapshot through atomic no-overwrite publication, or stages
+a complete replacement on the destination filesystem for an explicit
+`--force`. Artifacts are limited to 64 MiB. Managed state paths are reserved
+for PressWire, including aliases that resolve into the state. Output, approval
+and input ancestors remain operator-trusted.
 
 `--id` and `--timestamp` are honored after approval parsing. Default effect IDs derive from approval ID, action, destination label and checksum. Explicit IDs deliberately select another record identity; they do not provide approval-global exactly-once execution. Dry-run creates no destination file or destination parents, but may initialize local state and briefly acquire its operation lock.
 

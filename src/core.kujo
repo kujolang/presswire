@@ -1,11 +1,12 @@
 from src.args import parse_args
-from src.common import get, has, valid_timestamp, find_sensitive_key, canonical_json, parse_object, safe_id, envelope, bounded_int
+from src.common import get, has, valid_timestamp, find_sensitive_key, canonical_json, parse_object, safe_id, envelope, bounded_int, parent_dir, read_local_text
 from src.storage import initialize, save_new, load_record, list_records, validate_state_path, acquire_operation_lock, release_lock, check_new
 
 SLUG := "presswire"
 NAME := "PressWire"
 VERSION := "0.2.0"
 CONTRACT := "1.0.0"
+MAX_ARTIFACT_BYTES := 67108864
 RECORD_VERSIONS := ["0.1.0","0.2.0"]
 APPROVAL_RECORD_VERSIONS := ["0.1.0","0.2.0","0.3.0"]
 DEFAULT_STATE := ".presswire"
@@ -21,7 +22,7 @@ func load_config(path) {
     if path == "" { return {"ok": true, "value": {}} }
     if !path_is_file(path) || path_is_symlink(path) { return {"ok": false, "code": "config_not_found", "error": "config must be a regular non-symlink file"} }
     if file_size(path) > 65536 { return {"ok": false, "code": "config_too_large", "error": "config exceeds 64 KiB"} }
-    parsed := parse_object(read_file(path), "config"); if !parsed["ok"] { return parsed }
+    parsed := parse_object(read_local_text(path,65536), "config"); if !parsed["ok"] { return parsed }
     for key in keys(parsed["value"]) { if !has(["state","actor","limit"], key) { return {"ok": false, "code": "unknown_config_key", "error": "unknown config key: " + key} } }
     for key in ["state","actor"] {
         if has_key(parsed["value"],key)==1 && (type(parsed["value"][key])!="string" || trim(parsed["value"][key])=="") { return {"ok":false,"code":"invalid_config","error":key+" must be a nonempty string"} }
@@ -45,7 +46,7 @@ func read_payload(parsed) {
     if path == "" { return {"ok": true, "value": {"schema_version":"1.0.0"}} }
     if !path_is_file(path) || path_is_symlink(path) { return {"ok": false, "code": "input_not_found", "error": "input must be a regular non-symlink file"} }
     if file_size(path) > 1048576 { return {"ok": false, "code": "input_too_large", "error": "input exceeds 1 MiB"} }
-    parsed_input := parse_object(read_file(path), "input"); if !parsed_input["ok"] { return parsed_input }
+    parsed_input := parse_object(read_local_text(path,1048576), "input"); if !parsed_input["ok"] { return parsed_input }
     payload := parsed_input["value"]; schema := get(payload, "schema_version", "1.0.0")
     if type(schema) != "string" || !starts_with(schema, "1.") { return {"ok": false, "code": "incompatible_schema", "error": "input schema major must be 1"} }
     sensitive := find_sensitive_key(payload, ""); if sensitive != "" { return {"ok": false, "code": "secret_rejected", "error": "sensitive field is not allowed: " + sensitive} }
@@ -69,7 +70,7 @@ func validate_approval(command, payload, requested_output) {
     if !has(EFFECT_COMMANDS, command) { return "" }
     path := payload["approval_record_path"]
     if !path_is_file(path) || path_is_symlink(path) || file_size(path) > 1048576 { return "VersionSeal approval record must be a bounded regular file" }
-    approval_result := parse_object(read_file(path), "VersionSeal approval record"); if !approval_result["ok"] { return "invalid VersionSeal approval record" }
+    approval_result := parse_object(read_local_text(path,1048576), "VersionSeal approval record"); if !approval_result["ok"] { return "invalid VersionSeal approval record" }
     record := approval_result["value"]
     if get(record,"id","") != payload["approval_id"] || get(record,"command","") != "approve" || get(record,"record_type","") != "decision" { return "approval identity mismatch" }
     if get(record,"schema_version","") != "1.0.0" || get(record,"contract_version","") != "1.0.0" || !has(APPROVAL_RECORD_VERSIONS,get(record,"tool_version","")) { return "approval contract mismatch" }
@@ -83,12 +84,6 @@ func validate_approval(command, payload, requested_output) {
         if type(approved_output)!="string" || approved_output=="" || approved_output!=requested_output { return "approval output path scope mismatch" }
     }
     return ""
-}
-
-func parent_dir(path) {
-    mut index := len(path)-1
-    while index >= 0 { if substring(path,index,index+1)=="/" { if index==0{return "/"};return substring(path,0,index) }; index=index-1 }
-    return "."
 }
 
 func canonical_target(path) {
@@ -151,30 +146,93 @@ func ensure_output_parent(path) {
     return ""
 }
 
-func publish_local(state, record, payload, source, output, force, dry_run) {
-    if source==""||output=="" { return {"ok":false,"code":"publish_paths_required","error":"local publish requires --path source and --output destination"} }
-    if !path_is_file(source)||path_is_symlink(source)||file_size(source)>67108864 { return {"ok":false,"code":"unsafe_artifact","error":"publication source must be a bounded regular file"} }
-    artifact_bytes := read_binary_file(source)
-    if len(artifact_bytes)>67108864 { return {"ok":false,"code":"unsafe_artifact","error":"publication source exceeds 64 MiB"} }
-    artifact_digest := sha256(artifact_bytes)
-    if artifact_digest!=payload["manifest_checksum"] { return {"ok":false,"code":"checksum_drift","error":"checksum drift detected"} }
-    if source==output { return {"ok":false,"code":"unsafe_output","error":"publication source and destination must differ"} }
+func remove_snapshot(stage) {
+    try {
+        if path_is_file(join_path(stage,"artifact")) { delete_file(join_path(stage,"artifact")) }
+        os_rmdir(stage)
+        return true
+    } except error { return false }
+}
+
+func publish_checked_snapshot(stage, state, output, force, digest) {
     policy := output_policy(state, output)
     if policy != "" { return {"ok":false,"code":"unsafe_output","error":policy} }
+    parent_error := ensure_output_parent(output)
+    if parent_error != "" { return {"ok":false,"code":"unsafe_output","error":parent_error} }
+    parent := path_absolute(parent_dir(output))
+    target := join_path(parent,basename(output))
+    if file_exists(target) && (path_is_symlink(target) || !path_is_file(target)) {
+        return {"ok":false,"code":"unsafe_output","error":"publication target must be a regular file"}
+    }
+    if force != true {
+        try { copy_file_beneath(stage,"artifact",parent,basename(target),MAX_ARTIFACT_BYTES) }
+        except error { return {"ok":false,"code":"publish_failed","error":"atomic local publication failed; destination may already exist"} }
+        return {"ok":true}
+    }
+    swap := create_temp_dir(parent,".presswire-publish-")
+    result := {"ok":true}
+    try {
+        copied := copy_file_beneath(stage,"artifact",swap,"artifact",MAX_ARTIFACT_BYTES)
+        if copied["sha256"] != digest {
+            result = {"ok":false,"code":"checksum_drift","error":"publication snapshot changed"}
+        } else {
+            rename_file(join_path(swap,"artifact"),target)
+        }
+    } except error { result = {"ok":false,"code":"publish_failed","error":"atomic local publication failed"} }
+    if !remove_snapshot(swap) { eprint("PressWire: private publication staging needs cleanup: "+swap) }
+    return result
+}
+
+func use_snapshot(stage, state, record, payload, source, output, force, dry_run) {
+    snapshot := null
+    try {
+        snapshot = copy_file_beneath(path_absolute(parent_dir(source)),basename(source),stage,"artifact",MAX_ARTIFACT_BYTES)
+    } except error {
+        return {"ok":false,"code":"unsafe_artifact","error":"publication source must be a bounded regular file"}
+    }
+    digest := snapshot["sha256"]
+    if digest != payload["manifest_checksum"] {
+        return {"ok":false,"code":"checksum_drift","error":"checksum drift detected"}
+    }
+    record["artifact"] = {"path":source,"sha256":digest,"bytes":snapshot["bytes"]}
+    record["receipt"] = {
+        "schema_version":"1.0.0","adapter":"local-filesystem","adapter_version":"0.2.0",
+        "provider_id":record["id"],"url":"file:"+output,
+        "idempotency_key":substring(sha256(record["id"]),0,32),"status":"published",
+    }
+    ready := check_new(state,record)
+    if !ready["ok"] { return ready }
+    if dry_run == true { return {"ok":true,"record":record} }
+    delivered := publish_checked_snapshot(stage,state,output,force,digest)
+    if !delivered["ok"] { return delivered }
+    delivered["record"] = record
+    return delivered
+}
+
+func publish_local(state, record, payload, source, output, force, dry_run) {
+    if source == "" || output == "" {
+        return {"ok":false,"code":"publish_paths_required","error":"local publish requires --path source and --output destination"}
+    }
+    policy := output_policy(state,output)
+    if policy != "" { return {"ok":false,"code":"unsafe_output","error":policy} }
+    if !path_is_file(source) || path_is_symlink(source) || file_size(source) > MAX_ARTIFACT_BYTES {
+        return {"ok":false,"code":"unsafe_artifact","error":"publication source must be a bounded regular file"}
+    }
+    if path_absolute(source) == canonical_target(output) {
+        return {"ok":false,"code":"unsafe_output","error":"publication source and destination must differ"}
+    }
     if file_exists(output) && (path_is_symlink(output) || !path_is_file(output)) {
         return {"ok":false,"code":"unsafe_output","error":"publication target must be a regular file"}
     }
     if file_exists(output) && force != true {
         return {"ok":false,"code":"output_exists","error":"publication destination exists"}
     }
-    record["artifact"]={"path":source,"sha256":artifact_digest,"bytes":len(artifact_bytes)}
-    record["receipt"]={"schema_version":"1.0.0","adapter":"local-filesystem","adapter_version":"0.2.0","provider_id":record["id"],"url":"file:"+output,"idempotency_key":substring(sha256(record["id"]),0,32),"status":"published"}
-    ready := check_new(state, record)
-    if !ready["ok"] { return ready }
-    if dry_run==true{return {"ok":true,"record":record}}
-    parent_error:=ensure_output_parent(output);if parent_error!=""{return {"ok":false,"code":"unsafe_output","error":parent_error}}
-    try { write_file_atomic(output,artifact_bytes,force) } except error { return {"ok":false,"code":"publish_failed","error":"atomic local publication failed; destination may already exist"} }
-    return {"ok":true,"record":record}
+    stage := create_temp_dir(join_path(state,"locks"),".publication-")
+    result := null
+    try { result = use_snapshot(stage,state,record,payload,source,output,force,dry_run) }
+    except error { result = {"ok":false,"code":"publish_failed","error":"publication could not be completed"} }
+    if !remove_snapshot(stage) { eprint("PressWire: private publication staging needs cleanup: "+stage) }
+    return result
 }
 
 func create_record_locked(command, parsed, config) {
@@ -225,7 +283,7 @@ func verify(parsed,config) {
 export func dispatch(command,parsed) {
     config_result:=load_config(flag(parsed,"config",""));if !config_result["ok"]{return config_result};config:=config_result["value"];state:=setting(parsed,config,"state",DEFAULT_STATE)
     if command=="init"{return initialize(state,metadata())}
-    if command=="version"{return {"ok":true,"value":{"tool":SLUG,"version":VERSION,"contract_version":CONTRACT,"supported_record_versions":RECORD_VERSIONS,"supported_approval_record_versions":APPROVAL_RECORD_VERSIONS,"minimum_kujo":"1.0.1"}}}
+    if command=="version"{return {"ok":true,"value":{"tool":SLUG,"version":VERSION,"contract_version":CONTRACT,"supported_record_versions":RECORD_VERSIONS,"supported_approval_record_versions":APPROVAL_RECORD_VERSIONS,"minimum_kujo":"1.5.0"}}}
     if command=="doctor"{
         state_error:=validate_state_path(state);listing:={"records":[],"warnings":[],"truncated":false}
         if state_error==""{listing=list_records(state,"","",1000)}
@@ -252,7 +310,11 @@ export func dispatch(command,parsed) {
                 if file_exists(output_path)&&(path_is_symlink(output_path)||!path_is_file(output_path)){return {"ok":false,"code":"unsafe_output","error":"export target must be a regular file"}}
                 if flag(parsed,"dry-run",false)!=true {
                     output_error:=ensure_output_parent(output_path);if output_error!=""{return {"ok":false,"code":"unsafe_output","error":output_error}}
-                    try { write_file_atomic(output_path,to_json_pretty(exported)+"\n",flag(parsed,"force",false)) }
+                    serialized := to_json_pretty(exported)+"\n"
+                    if byte_length(serialized) > 8388608 {
+                        return {"ok":false,"code":"incomplete_export","error":"export exceeds 8 MiB; select a smaller page"}
+                    }
+                    try { write_file_atomic_beneath(path_absolute(parent_dir(output_path)),basename(output_path),serialized,flag(parsed,"force",false)) }
                     except error { return {"ok":false,"code":"export_failed","error":"could not write export; check destination and --force"} }
                 }
                 return {"ok":true,"value":{"path":output_path,"record_count":len(listing["records"]),"dry_run":flag(parsed,"dry-run",false)}}

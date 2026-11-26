@@ -7,4 +7,37 @@ base:=["--state",root,"--input",input,"--actor","publisher","--path",source,"--o
 reserved := dispatch("publish",opts(["--state",root,"--input",input,"--actor","publisher","--act","--yes","--path",source,"--output",root+"/metadata.json","--id","publication-reserved","--force"]))
 check(!reserved["ok"] && reserved["code"]=="unsafe_output","publication cannot replace managed metadata")
 check(parse_json(read_file(root+"/metadata.json"))["tool"]=="presswire","state metadata remains valid")
+
+large_source := root+"-large-source"
+chunk := repeat("A",1048576)
+write_file(large_source,chunk,true)
+for index in range(1,9) { append_file(large_source,chunk) }
+large_hash := sha256_file(large_source)
+large_input := root+"-large-input"
+large_approval := root+"-large-approval"
+large_output := root+"-large-target"
+write_file(large_approval,to_json({
+    "schema_version":"1.0.0","tool_version":"0.3.0","contract_version":"1.0.0",
+    "id":"approval-large","record_type":"decision","command":"approve","actor":"exact-approver",
+    "created_at":"2026-08-14T00:00:00Z",
+    "payload":{"human_actor":"exact-approver","manifest_checksum":large_hash,"destination":"local",
+               "action":"publish","output_path":large_output},
+}),true)
+write_file(large_input,to_json({
+    "schema_version":"1.0.0","approval_id":"approval-large","approval_record_path":large_approval,
+    "manifest_checksum":large_hash,"destination":"local","authorized_action":"publish",
+}),true)
+large_options := ["--state",root,"--input",large_input,"--actor","publisher","--act","--yes",
+                  "--path",large_source,"--output",large_output]
+large := dispatch("publish",opts(large_options))
+check(large["ok"],"publication supports artifacts above the runtime buffer limit")
+if large["ok"] {
+    check(large["value"]["artifact"]["bytes"]==9437184 && sha256_file(large_output)==large_hash,"streamed receipt matches published bytes")
+    write_file(large_output,"prior output",true)
+    replaced := dispatch("publish",opts(concat(large_options,["--force","--id","publication-force-large"])))
+    check(replaced["ok"] && sha256_file(large_output)==large_hash,"forced publication replaces a complete snapshot")
+}
+stale_staging := false
+for name in list_dir(root+"/locks") { if starts_with(name,".publication-") { stale_staging = true } }
+check(!stale_staging,"operation releases private staging")
 print(to_string(pass)+" passed; "+to_string(fail)+" failed");if fail>0{exit(1)}
