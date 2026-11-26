@@ -169,6 +169,12 @@ func publish_checked_snapshot(stage, state, output, force, digest) {
         except error { return {"ok":false,"code":"publish_failed","error":"atomic local publication failed; destination may already exist"} }
         return {"ok":true}
     }
+    # Same-filesystem replacement can move the already verified snapshot.
+    # A failed rename leaves it available for destination-local staging.
+    try {
+        rename_file(join_path(stage,"artifact"),target)
+        return {"ok":true}
+    } except move_error {}
     swap := create_temp_dir(parent,".presswire-publish-")
     result := {"ok":true}
     try {
