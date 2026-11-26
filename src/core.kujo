@@ -91,6 +91,48 @@ func parent_dir(path) {
     return "."
 }
 
+func canonical_target(path) {
+    parts := []
+    for part in split(path, "/") {
+        if part == ".." { return "" }
+        if part != "" && part != "." { parts = push(parts, part) }
+    }
+    candidate := join(parts, "/")
+    if starts_with(path, "/") { candidate = "/" + candidate }
+    if candidate == "" { candidate = "." }
+    suffix := ""
+    while !file_exists(candidate) {
+        suffix = "/" + basename(candidate) + suffix
+        candidate = parent_dir(candidate)
+    }
+    if suffix != "" && !path_is_dir(candidate) { return "" }
+    absolute := path_absolute(candidate)
+    if absolute == "/" && suffix != "" { return suffix }
+    return absolute + suffix
+}
+
+func output_policy(state, path) {
+    if path == "" || len(path) > 4096 || len(state) > 4096 || ends_with(path, "/") || contains(path, "\\") ||
+        regex_match(path, "[\\x00-\\x1f\\x7f]") {
+        return "publication output must be a regular file path"
+    }
+    target := canonical_target(path)
+    home := canonical_target(state)
+    if target == "" || home == "" { return "publication output path is invalid" }
+    # Case-insensitive comparison also protects the managed store on case-folding volumes.
+    target = lower(target)
+    home = lower(home)
+    if target == home { return "publication output overlaps managed PressWire state" }
+    if home != "/" { home = home + "/" }
+    for name in ["metadata.json", "records", "history", "locks"] {
+        managed := home + name
+        if target == managed || starts_with(target, managed + "/") {
+            return "publication output overlaps managed PressWire state"
+        }
+    }
+    return ""
+}
+
 func ensure_output_parent(path) {
     parent := parent_dir(path)
     if file_exists(parent) {
@@ -117,10 +159,14 @@ func publish_local(state, record, payload, source, output, force, dry_run) {
     artifact_digest := sha256(artifact_bytes)
     if artifact_digest!=payload["manifest_checksum"] { return {"ok":false,"code":"checksum_drift","error":"checksum drift detected"} }
     if source==output { return {"ok":false,"code":"unsafe_output","error":"publication source and destination must differ"} }
-    for part in split(replace_str(output,"\\","/"),"/"){if part==".."{return {"ok":false,"code":"unsafe_output","error":"publication path traversal is not allowed"}}}
-
-    if file_exists(output)&&path_is_symlink(output){return {"ok":false,"code":"unsafe_output","error":"publication destination symlinks are not allowed"}}
-    if file_exists(output)&&force!=true{return {"ok":false,"code":"output_exists","error":"publication destination exists"}}
+    policy := output_policy(state, output)
+    if policy != "" { return {"ok":false,"code":"unsafe_output","error":policy} }
+    if file_exists(output) && (path_is_symlink(output) || !path_is_file(output)) {
+        return {"ok":false,"code":"unsafe_output","error":"publication target must be a regular file"}
+    }
+    if file_exists(output) && force != true {
+        return {"ok":false,"code":"output_exists","error":"publication destination exists"}
+    }
     record["artifact"]={"path":source,"sha256":artifact_digest,"bytes":len(artifact_bytes)}
     record["receipt"]={"schema_version":"1.0.0","adapter":"local-filesystem","adapter_version":"0.2.0","provider_id":record["id"],"url":"file:"+output,"idempotency_key":substring(sha256(record["id"]),0,32),"status":"published"}
     ready := check_new(state, record)
@@ -201,7 +247,8 @@ export func dispatch(command,parsed) {
             output_path:=flag(parsed,"output","")
             if output_path!="" {
                 if listing["truncated"]||len(listing["warnings"])>0 { return {"ok":false,"code":"incomplete_export","error":"file export requires a complete readable selection; use --type/--after/--limit or stdout pagination"} }
-                for part in split(replace_str(output_path,"\\","/"),"/"){if part==".."{return {"ok":false,"code":"unsafe_output","error":"export traversal is not allowed"}}}
+                policy := output_policy(state, output_path)
+                if policy != "" { return {"ok":false,"code":"unsafe_output","error":policy} }
                 if file_exists(output_path)&&(path_is_symlink(output_path)||!path_is_file(output_path)){return {"ok":false,"code":"unsafe_output","error":"export target must be a regular file"}}
                 if flag(parsed,"dry-run",false)!=true {
                     output_error:=ensure_output_parent(output_path);if output_error!=""{return {"ok":false,"code":"unsafe_output","error":output_error}}

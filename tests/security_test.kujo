@@ -6,4 +6,22 @@ check(!dispatch("init",opts(["--state",root+"/../escape"]))["ok"],"state travers
 check(!dispatch("preflight",opts(["--state",root,"--input","fixtures/core.json","--actor","publisher","--timestamp","2026-13-40T25:61:61Z"]))["ok"],"timestamp range validation")
 foreign_state:=root+"-foreign";check(dispatch("init",opts(["--state",foreign_state]))["ok"],"foreign state baseline");write_file(foreign_state+"/metadata.json","{\"schema_version\":\"1.0.0\",\"tool\":\"other-tool\",\"contract_version\":\"1.0.0\"}",true);check(!dispatch("init",opts(["--state",foreign_state]))["ok"],"incompatible state rejected")
 symlink_state:=root+"-symlink";outside_state:=root+"-outside";create_dir(symlink_state);create_dir(outside_state);linked:=spawn_process(["ln","-s",outside_state,symlink_state+"/records"],{"timeout_ms":5000,"max_output_bytes":4096});if linked.exitcode==0{check(!dispatch("init",opts(["--state",symlink_state]))["ok"],"managed directory symlink rejected")}
+
+record := dispatch("preflight", opts(["--state",root,"--input","fixtures/core.json","--actor","publisher","--id","publication-reserved"]))
+check(record["ok"],"managed state fixture")
+record_file := root + "/records/publication-reserved.json"
+original := read_file(record_file)
+backup := dispatch("export",opts(["--state",root,"--output",root+"/backup.json"]))
+check(backup["ok"],"backup beside managed directories remains available")
+for output in [record_file,root+"/history/new.json",root+"/metadata.json",root+"/locks/new.lock"] {
+    rejected := dispatch("export",opts(["--state",root,"--output",output,"--force"]))
+    check(!rejected["ok"] && rejected["code"]=="unsafe_output","managed state is reserved")
+}
+check(read_file(record_file)==original,"managed record remains immutable")
+alias := root+"-alias"
+linked = spawn_process(["ln","-s",path_absolute(root),alias],{"timeout_ms":5000,"max_output_bytes":4096})
+if linked.exitcode==0 {
+    denied := dispatch("export",opts(["--state",root,"--output",alias+"/records/publication-reserved.json","--force"]))
+    check(!denied["ok"] && denied["code"]=="unsafe_output","canonical state alias is reserved")
+}
 print(to_string(pass)+" passed; "+to_string(fail)+" failed");if fail>0{exit(1)}
