@@ -8,9 +8,9 @@ Contract 1.0.0. PressWire owns local publication requests, preflights, receipts,
 
 Publication streams a bounded regular file into private staging and checks the
 SHA-256 receipt before creating destination parents or publishing. Delivery
-streams the checked snapshot through atomic no-overwrite publication, or stages
-a complete replacement on the destination filesystem for an explicit
-`--force`. Artifacts are limited to 64 MiB. Managed state paths are reserved
+streams the checked snapshot through atomic no-overwrite publication. An
+explicit `--force` can move the verified snapshot on the same filesystem or
+stage the complete replacement on the destination filesystem. Artifacts are limited to 64 MiB. Managed state paths are reserved
 for PressWire, including aliases that resolve into the state. Output, approval
 and input ancestors remain operator-trusted.
 
