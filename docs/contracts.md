@@ -16,7 +16,7 @@ and input ancestors remain operator-trusted.
 
 `--id` and `--timestamp` are honored after approval parsing. Default effect IDs derive from approval ID, action, destination label and checksum. Explicit IDs deliberately select another record identity; they do not provide approval-global exactly-once execution. Dry-run creates no destination file or destination parents, but may initialize local state and briefly acquire its operation lock.
 
-`schedule`, `correct` and `unpublish` validate approval and record requests; they do not call remote providers. CMS/Git-static/newsletter conformance, prepared/sent/confirmed/failed/compensated receipts, reconciliation, compensation rules, HMAC evidence verification and deterministic fault injection are exported library helpers. Reconciliation requires matching effect, adapter and idempotency identifiers. Phase-only evidence yields an inspection decision. CLI effects use local operator-provided approval files.
+`schedule`, `correct` and `unpublish` validate approval and record requests; they do not call remote providers. CMS/Git-static/newsletter conformance, prepared/sent/confirmed/failed/compensated receipts, reconciliation, compensation rules, HMAC evidence verification and deterministic fault injection are exported library helpers. Reconciliation requires matching effect, adapter and idempotency identifiers. Phase-only evidence yields an inspection decision. CLI effects use local operator-provided approval files. The VersionSeal evidence helper uses the runtime’s constant-time HMAC verifier. Signatures remain lowercase hexadecimal.
 
 ## Storage and recovery
 
