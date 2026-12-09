@@ -119,7 +119,7 @@ export func save_new(state, record) {
     return result
 }
 
-export func load_record(state, id) {
+func read_record(state, id, include_checksum) {
     if !safe_id(id) { return {"ok": false, "code": "unsafe_id", "error": "unsafe record id"} }
     state_error := validate_state_path(state); if state_error != "" { return {"ok": false, "code": "unsafe_state", "error": state_error} }
     dir := records_dir(state); if path_occupied(dir) && (path_is_symlink(dir) || !path_is_dir(dir)) { return {"ok": false, "code": "unsafe_state", "error": "records path must be a regular directory"} }
@@ -131,7 +131,13 @@ export func load_record(state, id) {
     except error { return {"ok":false,"code":"record_unreadable","error":"record could not be read safely: "+id} }
     parsed := parse_object(contents, "record " + id); if !parsed["ok"] { return parsed }
     if get(parsed["value"], "id", "") != id { return {"ok": false, "code": "id_mismatch", "error": "record id does not match filename"} }
-    return {"ok": true, "value": parsed["value"], "checksum": sha256(contents)}
+    result := {"ok": true, "value": parsed["value"]}
+    if include_checksum { result["checksum"] = sha256(contents) }
+    return result
+}
+
+export func load_record(state, id) {
+    return read_record(state, id, true)
 }
 
 func listing_warning(after, message) {
@@ -158,7 +164,7 @@ export func list_records(state, kind, after, limit) {
     for name in page["names"] {
         if count >= limit || total_bytes >= 8388608 { truncated = true; break }
         id := substring(name,0,len(name)-5)
-        loaded := load_record(state,id)
+        loaded := read_record(state,id,false)
         if loaded["ok"] {
             record := loaded["value"]
             if kind == "" || get(record,"record_type","") == kind {
