@@ -1,6 +1,6 @@
 [package]
 name = "presswire"
-version = "0.2.0"
+version = "0.3.0"
 description = "Kujo-native bounded publication gateway with approval checks, idempotency, and receipts"
 license = "MIT"
 authors = ["Kujolang <contact@kujolang.ai>"]

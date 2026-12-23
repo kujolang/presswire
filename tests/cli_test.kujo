@@ -3,7 +3,7 @@ mut passed:=0;mut failed:=0
 func check(ok,label){if ok{passed=passed+1}else{failed=failed+1;eprint("FAIL: "+label)}}
 func run_cli(values){return spawn_process(concat(["./bin/presswire"],values),{"timeout_ms":10000,"max_output_bytes":65536})}
 version:=run_cli(["--version","--json"])
-check(version.exitcode==0&&parse_json(version.stdout)["data"]["version"]=="0.2.0","version alias preserves JSON flag")
+check(version.exitcode==0&&parse_json(version.stdout)["data"]["version"]=="0.3.0","version alias preserves JSON flag")
 missing:=run_cli(["report","--state"]);check(missing.exitcode==2&&contains(missing.stderr,"missing value"),"missing flag value is usage error")
 unknown:=run_cli(["report","--no-such-flag"]);check(unknown.exitcode==2,"unknown flag usage error")
 duplicate:=run_cli(["report","--json","--json"]);check(duplicate.exitcode==2,"duplicate flag usage error")
@@ -26,5 +26,5 @@ write_file(caller+"/src/core.kujo","export func main(argv) { print(\"caller modu
 installed := spawn_process([path_absolute("./bin/presswire"),"--version","--json"],{
     "cwd":caller,"timeout_ms":10000,"max_output_bytes":65536,"env":{"KUJO_MODULE_PATH":caller},
 })
-check(installed.exitcode==0&&parse_json(installed.stdout)["data"]["version"]=="0.2.0","installed launcher loads its own modules")
+check(installed.exitcode==0&&parse_json(installed.stdout)["data"]["version"]=="0.3.0","installed launcher loads its own modules")
 print(to_string(passed)+" passed; "+to_string(failed)+" failed");if failed>0{exit(1)}

@@ -4,11 +4,11 @@ from src.storage import initialize, save_new, load_record, list_records, validat
 
 SLUG := "presswire"
 NAME := "PressWire"
-VERSION := "0.2.0"
+VERSION := "0.3.0"
 CONTRACT := "1.0.0"
 MAX_ARTIFACT_BYTES := 67108864
-RECORD_VERSIONS := ["0.1.0","0.2.0"]
-APPROVAL_RECORD_VERSIONS := ["0.1.0","0.2.0","0.3.0"]
+RECORD_VERSIONS := ["0.1.0","0.2.0","0.3.0"]
+APPROVAL_RECORD_VERSIONS := ["0.1.0","0.2.0","0.3.0","0.3.1"]
 DEFAULT_STATE := ".presswire"
 COMMANDS := ["preflight","adapters","capabilities","schedule","publish","status","correct","unpublish","receipt","history","doctor","version","init","show","export","validate","report"]
 EFFECT_COMMANDS := ["schedule","publish","correct","unpublish"]

@@ -1,6 +1,6 @@
 # PressWire
 
-[![Version](https://img.shields.io/badge/version-0.2.0-black)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.3.0-black)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 [![built with Kujo](https://img.shields.io/badge/built%20with-Kujo-white.svg)](https://github.com/kujolang/kujo)
 [![CI](https://github.com/kujolang/presswire/actions/workflows/validate.yml/badge.svg)](https://github.com/kujolang/presswire/actions/workflows/validate.yml)
@@ -15,7 +15,7 @@ See the [production review](docs/PRODUCTION_READINESS_REVIEW.md) and completed [
 
 ## Quick install
 
-Requires Kujo 1.5.0 or newer.
+Requires Kujo 1.5.0 or newer. CI covers 1.5.0, 1.6.0 and 1.11.0.
 
 ```bash
 git clone https://github.com/kujolang/presswire.git

@@ -10,9 +10,9 @@ source := root+"/source"
 write_file(source,"approved publication bytes",true)
 checksum := sha256_file(source)
 versions := dispatch("version",opts([]))["value"]
-check(versions["supported_record_versions"]==["0.1.0","0.2.0"],"native PressWire record versions unchanged")
-check(versions["supported_approval_record_versions"]==["0.1.0","0.2.0","0.3.0"],"VersionSeal approval versions advertised separately")
-for version in ["0.1.0","0.2.0","0.3.0"] {
+check(versions["supported_record_versions"]==["0.1.0","0.2.0","0.3.0"],"native PressWire record versions advertised")
+check(versions["supported_approval_record_versions"]==["0.1.0","0.2.0","0.3.0","0.3.1"],"VersionSeal approval versions advertised separately")
+for version in ["0.1.0","0.2.0","0.3.0","0.3.1"] {
     state := root+"/state-"+version
     output := root+"/published-"+version
     approval_path := root+"/approval-"+version+".json"
